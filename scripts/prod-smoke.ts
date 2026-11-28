@@ -26,6 +26,8 @@ const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf
 
 /** Minutes a just-merged commit is allowed to still be deploying before we call it a miss. */
 const DEPLOY_GRACE_MINUTES = 15;
+/** Best-effort wait for network idle after the load event; never a failure by itself. */
+const NETWORK_IDLE_MS = 15_000;
 
 async function headCommit(repo: string, branch: string): Promise<{ sha: string; ageMinutes: number } | null> {
   const tok = process.env.GITHUB_TOKEN;
@@ -80,7 +82,14 @@ async function main() {
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
     try {
-      await page.goto(s.url + "/" + bust, { waitUntil: "networkidle", timeout: 45_000 });
+      // Wait for "load", then give the page a bounded chance to go network idle.
+      // Some pages never reach networkidle by design (e.g. a Cloudflare Turnstile
+      // widget keeps a challenges.cloudflare.com request open), so idle is
+      // best effort and never fails the site on its own.
+      await page.goto(s.url + "/" + bust, { waitUntil: "load", timeout: 45_000 });
+      await page.waitForLoadState("networkidle", { timeout: NETWORK_IDLE_MS }).catch(() => {
+        console.log(`warn ${s.name}: no networkidle within ${NETWORK_IDLE_MS / 1000}s after load, continuing`);
+      });
       await page.waitForTimeout(500);
       const title = await page.title();
       if (!title.trim()) problems.push("empty document.title after hydration");
