@@ -22,10 +22,16 @@ export const RAILS = [
 ];
 // Native-coin rails pause by design during a sharp price drop (intents
 // payment-api native volatility guard: HTTP 503 nativePayinPaused, resumes on
-// its own). That is a warning, not a broken checkout. Stablecoin and Lightning
-// rails never pause this way, so the same code there still fails.
+// its own). That is a warning, not a broken checkout. The same code also covers
+// real backend failures (price history unavailable, open quote or daily volume
+// check failed), so only the crash message from intents
+// shared/native-payin-policy.ts nativeCrashPausedMessage() is downgraded.
+// Stablecoin and Lightning rails never pause this way: the same code fails.
 export const PAUSE_CODE = 'nativePayinPaused';
+export const CRASH_PAUSE_RE = /^[A-Z0-9]{2,10} payins are paused after a sharp price move; /;
 export const isNativeRail = (tokenSymbol) => !['USDC', 'USDT', 'BTC'].includes(tokenSymbol);
+export const isCrashPause = (status, body, tokenSymbol) => status === 503 && errorCode(body) === PAUSE_CODE
+  && typeof body?.error?.message === 'string' && CRASH_PAUSE_RE.test(body.error.message) && isNativeRail(tokenSymbol);
 const positive = (v) => v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
 export function assertPreview(rail, body, expected) {
   if (!body || body.error || body.errorCode || body.databaseError || body.id || body.lnInvoice || body.source?.receiverAddress) throw new Error('preview returned an error or payable order');
@@ -58,10 +64,10 @@ export async function probePayments(fetcher = fetch, appId = 'merchant_openroute
         body: JSON.stringify({ appId, type: 'exactOut', source: { chainId, tokenSymbol }, destination: { chainId: '8453', tokenSymbol: 'USDC', amount: '1', receiverAddress } }),
       });
       if (response.status !== 200) {
-        let code = null;
-        try { code = errorCode(await response.json()); } catch { /* non-JSON error body */ }
+        let code = null; let errBody = null;
+        try { errBody = await response.json(); code = errorCode(errBody); } catch { /* non-JSON error body */ }
         reason = `HTTP ${response.status}${code ? ` ${code}` : ''}`;
-        if (response.status === 503 && code === PAUSE_CODE && isNativeRail(tokenSymbol)) {
+        if (isCrashPause(response.status, errBody, tokenSymbol)) {
           results.push({ rail, ok: true, warning: reason });
           continue;
         }
