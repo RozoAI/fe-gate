@@ -59,3 +59,23 @@ test('notification cannot silently succeed without secret or Feishu acceptance',
   await assert.rejects(notify(async () => ({ ok: true, json: async () => ({ code: 1 }) }), env));
   await notify(async () => ({ ok: true, json: async () => ({ code: 0 }) }), env);
 });
+test('only the intents price-drop pause is a warning, and only on native-coin rails', async () => {
+  const crash = (sym) => `${sym} payins are paused after a sharp price move; try again later or pay with USDC/USDT`;
+  const results = await probePayments(async (url, options) => {
+    const { tokenSymbol } = JSON.parse(options.body).source;
+    return { status: 503, json: async () => ({ error: { code: 'nativePayinPaused', message: crash(tokenSymbol) } }) };
+  });
+  const native = new Set(['base-eth', 'ethereum-eth', 'arbitrum-eth', 'bsc-bnb', 'solana-sol']);
+  for (const r of results) {
+    if (native.has(r.rail)) assert.deepEqual([r.ok, r.warning], [true, 'HTTP 503 nativePayinPaused'], r.rail);
+    else assert.equal(r.ok, false, r.rail);
+  }
+  // Same code, real backend failures: must still fail.
+  for (const message of ['ETH payins are paused: price history unavailable', 'ETH payins are paused: open quote check failed',
+    'native payins are paused: daily volume check failed', undefined]) {
+    const res = await probePayments(async () => ({ status: 503, json: async () => ({ error: { code: 'nativePayinPaused', message } }) }));
+    assert(res.every((r) => !r.ok), String(message));
+  }
+  const other = await probePayments(async () => ({ status: 502, json: async () => ({ error: { code: 'nativePayinPaused', message: crash('ETH') } }) }));
+  assert(other.every((r) => !r.ok));
+});

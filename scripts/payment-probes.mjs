@@ -20,6 +20,18 @@ export const RAILS = [
   { rail: 'solana-usdt', chainId: '900', tokenSymbol: 'USDT' },
   { rail: 'bsc-usdt', chainId: '56', tokenSymbol: 'USDT' },
 ];
+// Native-coin rails pause by design during a sharp price drop (intents
+// payment-api native volatility guard: HTTP 503 nativePayinPaused, resumes on
+// its own). That is a warning, not a broken checkout. The same code also covers
+// real backend failures (price history unavailable, open quote or daily volume
+// check failed), so only the crash message from intents
+// shared/native-payin-policy.ts nativeCrashPausedMessage() is downgraded.
+// Stablecoin and Lightning rails never pause this way: the same code fails.
+export const PAUSE_CODE = 'nativePayinPaused';
+export const CRASH_PAUSE_RE = /^[A-Z0-9]{2,10} payins are paused after a sharp price move; /;
+export const isNativeRail = (tokenSymbol) => !['USDC', 'USDT', 'BTC'].includes(tokenSymbol);
+export const isCrashPause = (status, body, tokenSymbol) => status === 503 && errorCode(body) === PAUSE_CODE
+  && typeof body?.error?.message === 'string' && CRASH_PAUSE_RE.test(body.error.message) && isNativeRail(tokenSymbol);
 const positive = (v) => v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
 export function assertPreview(rail, body, expected) {
   if (!body || body.error || body.errorCode || body.databaseError || body.id || body.lnInvoice || body.source?.receiverAddress) throw new Error('preview returned an error or payable order');
@@ -52,9 +64,13 @@ export async function probePayments(fetcher = fetch, appId = 'merchant_openroute
         body: JSON.stringify({ appId, type: 'exactOut', source: { chainId, tokenSymbol }, destination: { chainId: '8453', tokenSymbol: 'USDC', amount: '1', receiverAddress } }),
       });
       if (response.status !== 200) {
-        let code = null;
-        try { code = errorCode(await response.json()); } catch { /* non-JSON error body */ }
+        let code = null; let errBody = null;
+        try { errBody = await response.json(); code = errorCode(errBody); } catch { /* non-JSON error body */ }
         reason = `HTTP ${response.status}${code ? ` ${code}` : ''}`;
+        if (isCrashPause(response.status, errBody, tokenSymbol)) {
+          results.push({ rail, ok: true, warning: reason });
+          continue;
+        }
         throw new Error(reason);
       }
       assertPreview(rail, await response.json(), { chainId, tokenSymbol });
@@ -68,6 +84,6 @@ export async function probePayments(fetcher = fetch, appId = 'merchant_openroute
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const results = await probePayments(fetch, process.env.FE_GATE_PROBE_APP_ID || 'merchant_openrouter', process.env.FE_GATE_PROBE_RECEIVER || DEFAULT_RECEIVER);
-  for (const result of results) console.log(`${result.ok ? 'ok' : 'FAIL'} checkout-${result.rail} quote-preview${result.reason ? ` (${result.reason})` : ''}`);
+  for (const result of results) console.log(`${result.ok ? (result.warning ? 'WARN' : 'ok') : 'FAIL'} checkout-${result.rail} quote-preview${result.reason ? ` (${result.reason})` : ''}${result.warning ? ` (${result.warning}, native price-drop pause by design)` : ''}`);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
 }
