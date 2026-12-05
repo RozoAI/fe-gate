@@ -59,3 +59,13 @@ test('notification cannot silently succeed without secret or Feishu acceptance',
   await assert.rejects(notify(async () => ({ ok: true, json: async () => ({ code: 1 }) }), env));
   await notify(async () => ({ ok: true, json: async () => ({ code: 0 }) }), env);
 });
+test('a native-coin price-drop pause is a warning; the same code on a stable rail still fails', async () => {
+  const results = await probePayments(async () => ({ status: 503, json: async () => ({ error: { code: 'nativePayinPaused' } }) }));
+  for (const r of results) {
+    const native = !['USDC', 'USDT', 'BTC'].includes(RAILS.find((x) => x.rail === r.rail).tokenSymbol);
+    if (native) assert.deepEqual([r.ok, r.warning], [true, 'HTTP 503 nativePayinPaused'], r.rail);
+    else assert.equal(r.ok, false, r.rail);
+  }
+  const other = await probePayments(async () => ({ status: 503, json: async () => ({ error: { code: 'quoteUnavailable' } }) }));
+  assert(other.every((r) => !r.ok));
+});

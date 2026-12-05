@@ -20,6 +20,12 @@ export const RAILS = [
   { rail: 'solana-usdt', chainId: '900', tokenSymbol: 'USDT' },
   { rail: 'bsc-usdt', chainId: '56', tokenSymbol: 'USDT' },
 ];
+// Native-coin rails pause by design during a sharp price drop (intents
+// payment-api native volatility guard: HTTP 503 nativePayinPaused, resumes on
+// its own). That is a warning, not a broken checkout. Stablecoin and Lightning
+// rails never pause this way, so the same code there still fails.
+export const PAUSE_CODE = 'nativePayinPaused';
+export const isNativeRail = (tokenSymbol) => !['USDC', 'USDT', 'BTC'].includes(tokenSymbol);
 const positive = (v) => v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
 export function assertPreview(rail, body, expected) {
   if (!body || body.error || body.errorCode || body.databaseError || body.id || body.lnInvoice || body.source?.receiverAddress) throw new Error('preview returned an error or payable order');
@@ -55,6 +61,10 @@ export async function probePayments(fetcher = fetch, appId = 'merchant_openroute
         let code = null;
         try { code = errorCode(await response.json()); } catch { /* non-JSON error body */ }
         reason = `HTTP ${response.status}${code ? ` ${code}` : ''}`;
+        if (response.status === 503 && code === PAUSE_CODE && isNativeRail(tokenSymbol)) {
+          results.push({ rail, ok: true, warning: reason });
+          continue;
+        }
         throw new Error(reason);
       }
       assertPreview(rail, await response.json(), { chainId, tokenSymbol });
@@ -68,6 +78,6 @@ export async function probePayments(fetcher = fetch, appId = 'merchant_openroute
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const results = await probePayments(fetch, process.env.FE_GATE_PROBE_APP_ID || 'merchant_openrouter', process.env.FE_GATE_PROBE_RECEIVER || DEFAULT_RECEIVER);
-  for (const result of results) console.log(`${result.ok ? 'ok' : 'FAIL'} checkout-${result.rail} quote-preview${result.reason ? ` (${result.reason})` : ''}`);
+  for (const result of results) console.log(`${result.ok ? (result.warning ? 'WARN' : 'ok') : 'FAIL'} checkout-${result.rail} quote-preview${result.reason ? ` (${result.reason})` : ''}${result.warning ? ` (${result.warning}, native price-drop pause by design)` : ''}`);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
 }
