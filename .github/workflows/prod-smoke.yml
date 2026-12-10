@@ -30,9 +30,18 @@ jobs:
       - name: Smoke
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # One retry after 60 s before failing (alert noise, 2026-12-10): single transient
+        # fetch errors (e.g. 2026-12-09 13:25Z "fetch failed" on one site) paged while the
+        # next eight runs passed. A real outage fails both attempts and still alerts, about
+        # 1 to 2 minutes later. Both attempts stay in smoke.log as evidence.
         run: |
           set -o pipefail
-          npm run -s prod-smoke 2>&1 | tee smoke.log
+          if npm run -s prod-smoke 2>&1 | tee smoke.log; then
+            exit 0
+          fi
+          echo "prod-smoke attempt 1 failed; retrying once in 60 s" | tee -a smoke.log
+          sleep 60
+          npm run -s prod-smoke 2>&1 | tee -a smoke.log
       - name: Checkout quote previews
         if: ${{ !cancelled() && vars.FE_GATE_SYNTHETIC_ENABLED == 'true' }}
         env:
