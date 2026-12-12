@@ -22,7 +22,7 @@ on:
         description: "unit/consistency tests, e.g. npm run test:gate"
       e2e-command:
         type: string
-        default: "npx playwright test --config e2e/pages/playwright.config.ts"
+        default: "npx --no-install playwright test --config e2e/pages/playwright.config.ts"
       working-directory:
         type: string
         default: "."
@@ -50,11 +50,6 @@ jobs:
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       - if: inputs.package-manager == 'bun'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      - name: Write env
-        env:
-          ENV_FILE: ${{ secrets.env-file }}
-        run: |
-          if [ -n "$ENV_FILE" ]; then printf '%s\n' "$ENV_FILE" > .env.local; fi
       - name: Install
         env:
           INSTALL_CMD: ${{ inputs.install-command }}
@@ -64,7 +59,18 @@ jobs:
           elif [ "$PM" = bun ]; then bun install --frozen-lockfile;
           else npm ci; fi
       - name: Playwright browsers
-        run: npx playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Prepare test configuration after dependency installation
+        id: config
+        env:
+          ENV_FILE: ${{ secrets.env-file }}
+        run: |
+          if [ -n "$ENV_FILE" ]; then
+            umask 077
+            set -C
+            printf '%s\n' "$ENV_FILE" > .env.local
+            echo 'created=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Build
         if: inputs.build-command != ''
         run: ${{ inputs.build-command }}
@@ -75,8 +81,11 @@ jobs:
         env:
           CI: "1"
         run: ${{ inputs.e2e-command }}
+      - name: Remove generated test configuration
+        if: always() && steps.config.outputs.created == 'true'
+        run: rm -f -- .env.local
       - name: Upload report
-        if: failure()
+        if: failure() && steps.config.outputs.created != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: playwright-report
