@@ -1,6 +1,9 @@
 name: wallet-address
 on:
   workflow_dispatch:
+permissions:
+  contents: read
+
 jobs:
   print:
     runs-on: ubuntu-latest
